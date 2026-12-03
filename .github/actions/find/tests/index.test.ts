@@ -3,7 +3,7 @@ import find from '../src/index.js'
 
 const mocks = vi.hoisted(() => ({
   inputs: {} as Record<string, string>,
-  forkScan: vi.fn(),
+  runScanInChildProcess: vi.fn(),
   writeFileSync: vi.fn(),
   setOutput: vi.fn(),
 }))
@@ -23,17 +23,17 @@ vi.mock('node:fs', () => ({
 }))
 
 vi.mock('../src/processSupervisor.js', () => ({
-  forkScan: mocks.forkScan,
+  runScanInChildProcess: mocks.runScanInChildProcess,
 }))
 
 describe('find action', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     for (const name of Object.keys(mocks.inputs)) delete mocks.inputs[name]
-    mocks.forkScan.mockResolvedValue([])
+    mocks.runScanInChildProcess.mockResolvedValue([])
   })
 
-  it('passes the URL configuration and scan options to the child process', async () => {
+  it('passes the URL configuration and scan options to the scan process', async () => {
     const urlConfig = {
       url: 'https://example.com',
       excludeSelectors: ['iframe'],
@@ -46,7 +46,7 @@ describe('find action', () => {
 
     await find()
 
-    expect(mocks.forkScan).toHaveBeenCalledWith(
+    expect(mocks.runScanInChildProcess).toHaveBeenCalledWith(
       expect.objectContaining({urlConfig, authContextInput: {username: 'octocat'}}),
       42,
     )
@@ -55,16 +55,16 @@ describe('find action', () => {
   it('fails with the URL and does not start a later process', async () => {
     mocks.inputs.url_configs = JSON.stringify([{url: 'https://broken.example'}, {url: 'https://later.example'}])
     let failFirst: ((error: Error) => void) | undefined
-    mocks.forkScan.mockImplementationOnce(() => new Promise((_resolve, reject) => (failFirst = reject)))
+    mocks.runScanInChildProcess.mockImplementationOnce(() => new Promise((_resolve, reject) => (failFirst = reject)))
 
     const running = expect(find()).rejects.toThrow(
       'Scan incomplete for https://broken.example: process timed out and cleanup was verified',
     )
-    await vi.waitFor(() => expect(mocks.forkScan).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(mocks.runScanInChildProcess).toHaveBeenCalledTimes(1))
     failFirst?.(new Error('process timed out and cleanup was verified'))
     await running
 
-    expect(mocks.forkScan).toHaveBeenCalledTimes(1)
+    expect(mocks.runScanInChildProcess).toHaveBeenCalledTimes(1)
     expect(mocks.writeFileSync).not.toHaveBeenCalled()
     expect(mocks.setOutput).not.toHaveBeenCalled()
   })
@@ -74,7 +74,7 @@ describe('find action', () => {
     mocks.inputs.timeout_per_url = '0'
 
     await expect(find()).rejects.toThrow("Input 'timeout_per_url' must be a positive whole number")
-    expect(mocks.forkScan).not.toHaveBeenCalled()
+    expect(mocks.runScanInChildProcess).not.toHaveBeenCalled()
   })
 
   it('rejects waitForSelectors values that are not arrays of strings', async () => {
@@ -83,6 +83,6 @@ describe('find action', () => {
     await expect(find()).rejects.toThrow(
       "Invalid 'url_configs' input: Each 'waitForSelectors' field in 'url_configs' must be an array of CSS selector strings.",
     )
-    expect(mocks.forkScan).not.toHaveBeenCalled()
+    expect(mocks.runScanInChildProcess).not.toHaveBeenCalled()
   })
 })

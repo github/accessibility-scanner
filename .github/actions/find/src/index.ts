@@ -4,11 +4,15 @@ import path from 'node:path'
 import * as core from '@actions/core'
 import {AuthContext} from './AuthContext.js'
 import {findForUrl} from './findForUrl.js'
-import {forkScan, type ChildScanRequest} from './processSupervisor.js'
+import {
+  runScanInChildProcess,
+  type ScanRequest,
+  type ScanResponse,
+} from './processSupervisor.js'
 
 export default async function () {
   core.info("Starting 'find' action")
-  // Load action inputs before starting any child process.
+  // Load action inputs before starting any scan process.
   const urlConfigs = loadUrlConfigs()
   const urls = loadUrls({urlConfigs})
   const reducedMotion = loadReducedMotion()
@@ -21,14 +25,14 @@ export default async function () {
   const authContextInput: AuthContextInput = JSON.parse(core.getInput('auth_context', {required: false}) || '{}')
   const includeScreenshots = core.getInput('include_screenshots', {required: false}) !== 'false'
 
-  // Scan URLs one at a time so only one child and browser process group exists.
+  // Scan URLs one at a time so only one scan process and browser process group exists.
   const findings = []
   for (const urlConfig of actualUrls) {
     const {url} = urlConfig
     core.info(`Preparing to scan ${url}`)
     let findingsForUrl
     try {
-      findingsForUrl = await forkScan(
+      findingsForUrl = await runScanInChildProcess(
         {
           urlConfig,
           authContextInput,
@@ -68,8 +72,8 @@ if (process.env.ACCESSIBILITY_SCANNER_SCAN_CHILD === '1') {
 
 async function processScanRequest(request: unknown) {
   try {
-    if (!isChildScanRequest(request)) {
-      throw new Error('URL scan process received an invalid request')
+    if (!isScanRequest(request)) {
+      throw new Error('Scan process received an invalid request')
     }
     const findings = await findForUrl(
       request.urlConfig,
@@ -80,29 +84,29 @@ async function processScanRequest(request: unknown) {
       request.ignoreHttpsErrors,
       request.browserEndpoint,
     )
-    await sendProcessMessage({type: 'result', findings})
+    await sendScanResponse({type: 'result', findings})
   } catch (error) {
     process.exitCode = 1
-    await sendProcessMessage({type: 'error', error: errorMessage(error)})
+    await sendScanResponse({type: 'error', error: errorMessage(error)})
   } finally {
     process.disconnect?.()
   }
 }
 
-async function sendProcessMessage(message: object) {
+async function sendScanResponse(response: ScanResponse) {
   const send = process.send
   if (!send || !process.connected) {
-    throw new Error('URL scan process IPC is unavailable')
+    throw new Error('Scan process IPC is unavailable')
   }
   await new Promise<void>((resolve, reject) => {
-    send.call(process, message, error => {
+    send.call(process, response, error => {
       if (error) reject(error)
       else resolve()
     })
   })
 }
 
-function isChildScanRequest(request: unknown): request is ChildScanRequest {
+function isScanRequest(request: unknown): request is ScanRequest {
   if (typeof request !== 'object' || request === null) return false
   if (!('urlConfig' in request) || typeof request.urlConfig !== 'object' || request.urlConfig === null) return false
   return (
@@ -143,7 +147,7 @@ function loadUrlConfigs() {
 
     return parsed as UrlConfig[]
   } catch (e) {
-    throw new Error(`Invalid 'url_configs' input: ${errorMessage(e)}`)
+    throw new Error(`Invalid 'url_configs' input: ${(e as Error).message}`)
   }
 }
 
@@ -194,7 +198,7 @@ function loadTimeoutPerUrl() {
   const input = core.getInput('timeout_per_url', {required: false}) || '300'
   const seconds = Number(input)
   if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 2_147_483) {
-    throw new Error("Input 'timeout_per_url' must be a positive whole number no greater than 2147483.")
+    throw new Error("Input 'timeout_per_url' must be a positive whole number less than 2,147,484.")
   }
   return seconds
 }

@@ -1,12 +1,12 @@
 import {EventEmitter} from 'node:events'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
-import {forkScan} from '../src/processSupervisor.js'
+import {runScanInChildProcess} from '../src/processSupervisor.js'
 
 const mocks = vi.hoisted(() => ({fork: vi.fn(), launchServer: vi.fn(), killBrowser: vi.fn()}))
 vi.mock('node:child_process', () => ({fork: mocks.fork}))
 vi.mock('playwright', () => ({default: {chromium: {launchServer: mocks.launchServer}}}))
 
-const request = {
+const options = {
   urlConfig: {url: 'https://example.com'},
   authContextInput: {},
   includeScreenshots: false,
@@ -15,16 +15,16 @@ const request = {
 const browserPid = 5678
 const missingProcess = () => Object.assign(new Error('no such process'), {code: 'ESRCH'})
 
-function createChild() {
-  const child = Object.assign(new EventEmitter(), {
+function createScanProcess() {
+  const scanProcess = Object.assign(new EventEmitter(), {
     pid: 4321,
     send: vi.fn((_message: unknown, callback: () => void) => callback()),
   })
-  mocks.fork.mockReturnValue(child)
-  return child
+  mocks.fork.mockReturnValue(scanProcess)
+  return scanProcess
 }
 
-describe('forkScan', () => {
+describe('runScanInChildProcess', () => {
   let kill: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
@@ -48,11 +48,11 @@ describe('forkScan', () => {
   })
 
   it('returns only complete results and stops the browser group', async () => {
-    const child = createChild()
-    const running = forkScan(request, 1)
+    const scanProcess = createScanProcess()
+    const running = runScanInChildProcess(options, 1)
     await Promise.resolve()
-    child.emit('message', {type: 'result', findings: [{problemShort: 'issue'}]})
-    child.emit('close', 0, null)
+    scanProcess.emit('message', {type: 'result', findings: [{problemShort: 'issue'}]})
+    scanProcess.emit('close', 0, null)
 
     await expect(running).resolves.toEqual([{problemShort: 'issue'}])
     expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
@@ -60,37 +60,37 @@ describe('forkScan', () => {
 
   it.each([
     ['deadline', 'URL deadline exceeded'],
-    ['abnormal exit', 'URL scan process exited abnormally'],
+    ['abnormal exit', 'Scan process exited abnormally'],
   ])('terminates on %s', async (outcome, error) => {
-    const child = createChild()
-    const running = forkScan(request, 1)
+    const scanProcess = createScanProcess()
+    const running = runScanInChildProcess(options, 1)
     await Promise.resolve()
     const rejection = expect(running).rejects.toThrow(error)
 
     if (outcome === 'deadline') {
       await vi.advanceTimersByTimeAsync(1000)
-      child.emit('close', null, 'SIGKILL')
+      scanProcess.emit('close', null, 'SIGKILL')
     } else {
-      child.emit('close', 1, null)
+      scanProcess.emit('close', 1, null)
     }
     await vi.runAllTimersAsync()
 
     await rejection
-    expect(kill).toHaveBeenCalledWith(-child.pid!, 'SIGKILL')
+    expect(kill).toHaveBeenCalledWith(-scanProcess.pid!, 'SIGKILL')
     expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
   })
 
   it.each([
-    [false, 'URL scan process did not exit within 5000ms'],
+    [false, 'Scan process did not exit within 5000ms'],
     [true, 'process group 4321 is still alive'],
   ])('fails when cleanup cannot finish', async (closes, error) => {
-    const child = createChild()
+    const scanProcess = createScanProcess()
     kill.mockImplementation(() => true)
-    const running = forkScan(request, 1)
+    const running = runScanInChildProcess(options, 1)
     await Promise.resolve()
     const rejection = expect(running).rejects.toThrow(error)
 
-    if (closes) child.emit('close', 1, null)
+    if (closes) scanProcess.emit('close', 1, null)
     await vi.advanceTimersByTimeAsync(6000)
 
     await rejection

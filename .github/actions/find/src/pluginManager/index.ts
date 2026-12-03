@@ -181,7 +181,7 @@ export async function loadPluginsFromPath({
   } catch (e) {
     // - log errors here for granular info
     core.error('error: ')
-    core.error(e instanceof Error ? e : String(e))
+    core.error(e as Error)
     // - throw error to handle aborting the plugin scans
     throw e
   }

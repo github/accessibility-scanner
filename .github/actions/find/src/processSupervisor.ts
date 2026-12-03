@@ -8,7 +8,7 @@ const CLEANUP_TIMEOUT_MS = 5000
 /** Delay between process-group existence checks during bounded cleanup verification. */
 const PROCESS_GROUP_CHECK_INTERVAL_MS = 25
 
-export type ScanRequest = {
+export type ScanOptions = {
   urlConfig: UrlConfig
   authContextInput: AuthContextInput
   includeScreenshots: boolean
@@ -17,13 +17,15 @@ export type ScanRequest = {
   ignoreHttpsErrors: boolean
 }
 
-export type ChildScanRequest = ScanRequest & {browserEndpoint: string}
+export type ScanRequest = ScanOptions & {browserEndpoint: string}
+
+export type ScanResponse = {type: 'result'; findings: Finding[]} | {type: 'error'; error: string}
 
 /**
- * Forks one URL scan and returns only a fully completed result.
+ * Runs one URL scan in a child process and returns only a fully completed result.
  * @param timeout Maximum scan time in seconds.
  */
-export async function forkScan(request: ScanRequest, timeout: number): Promise<Finding[]> {
+export async function runScanInChildProcess(options: ScanOptions, timeout: number): Promise<Finding[]> {
   const deadline = Date.now() + timeout * 1000
   const server = await playwright.chromium.launchServer({
     headless: true,
@@ -37,9 +39,9 @@ export async function forkScan(request: ScanRequest, timeout: number): Promise<F
     throw new Error('URL deadline exceeded during browser startup')
   }
 
-  let child
+  let scanProcess
   try {
-    child = fork(fileURLToPath(new URL('./index.js', import.meta.url)), [], {
+    scanProcess = fork(fileURLToPath(new URL('./index.js', import.meta.url)), [], {
       detached: true,
       execArgv: [],
       env: {...process.env, ACCESSIBILITY_SCANNER_SCAN_CHILD: '1'},
@@ -54,63 +56,62 @@ export async function forkScan(request: ScanRequest, timeout: number): Promise<F
   let exitCode: number | null | undefined
   let exitSignal: NodeJS.Signals | null | undefined
   const closed = new Promise<void>(resolve => {
-    child.once('close', (code, signal) => {
+    scanProcess.once('close', (code, signal) => {
       exitCode = code
       exitSignal = signal
       resolve()
     })
   })
-  if (child.pid === undefined) {
-    return abortScan([browserPid], closed, new Error('URL scan process did not start'), server.kill())
+  if (scanProcess.pid === undefined) {
+    return abortScan([browserPid], closed, new Error('Scan process did not start'), server.kill())
   }
 
   let fail: (error: Error) => void = () => {}
   const failure = new Promise<Error>(resolve => (fail = resolve))
   const timer = setTimeout(() => fail(new Error('URL deadline exceeded')), Math.max(0, deadline - Date.now()))
-  child.on('error', fail)
-  child.on('message', message => {
+  scanProcess.on('error', fail)
+  scanProcess.on('message', message => {
+    if (typeof message !== 'object' || message === null || !('type' in message)) {
+      fail(new Error('Scan process sent an invalid IPC message'))
+      return
+    }
+
     if (
-      typeof message === 'object' &&
-      message !== null &&
-      'type' in message &&
       message.type === 'result' &&
       'findings' in message &&
       Array.isArray(message.findings)
     ) {
       result = message.findings
     } else if (
-      typeof message === 'object' &&
-      message !== null &&
-      'type' in message &&
       message.type === 'error' &&
       'error' in message &&
       typeof message.error === 'string'
     ) {
       fail(new Error(message.error))
     } else {
-      fail(new Error('URL scan process sent an invalid IPC message'))
+      fail(new Error('Scan process sent an invalid IPC message'))
     }
   })
-  child.send({...request, browserEndpoint: server.wsEndpoint()}, error => {
+  scanProcess.send({...options, browserEndpoint: server.wsEndpoint()}, error => {
     if (error) fail(error)
   })
 
   const error = await Promise.race([closed.then(() => undefined), failure])
   clearTimeout(timer)
   const browserCleanup = server.kill()
-  const pids = [child.pid, browserPid]
+  const pids = [scanProcess.pid, browserPid]
 
   if (error) return abortScan(pids, closed, error, browserCleanup)
   if (exitCode !== 0 || exitSignal !== null || result === undefined) {
     return abortScan(
       pids,
       closed,
-      new Error(`URL scan process exited abnormally (code ${exitCode}, signal ${exitSignal})`),
+      new Error(`Scan process exited abnormally (code ${exitCode}, signal ${exitSignal})`),
       browserCleanup,
     )
   }
-  if (processGroupExists(child.pid)) {
-    return abortScan(pids, closed, new Error('URL scan process left descendant processes alive'), browserCleanup)
+  if (processGroupExists(scanProcess.pid)) {
+    return abortScan(pids, closed, new Error('Scan process left descendant processes alive'), browserCleanup)
   }
 
   await terminateProcessGroups([browserPid], [browserCleanup])
@@ -152,7 +153,7 @@ async function terminateProcessGroups(processGroupPids: number[], closers: Promi
     }),
   ])
   if (timer) clearTimeout(timer)
-  if (!closed) throw new Error(`URL scan process did not exit within ${CLEANUP_TIMEOUT_MS}ms`)
+  if (!closed) throw new Error(`Scan process did not exit within ${CLEANUP_TIMEOUT_MS}ms`)
 
   for (const pid of pids) {
     while (processGroupExists(pid)) {
