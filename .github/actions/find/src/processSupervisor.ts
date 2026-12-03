@@ -34,9 +34,11 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
     executablePath: process.env.CI ? '/usr/bin/google-chrome' : undefined,
     timeout: Math.max(1, scanCutoffMs - Date.now()),
   })
+  const browserPid = browserServer.process().pid
+  if (browserPid === undefined) throw new Error('URL browser process did not start')
 
   if (Date.now() >= scanCutoffMs) {
-    await browserServer.kill()
+    await terminateProcessGroups([browserPid], [browserServer.kill()])
     throw new Error('Scan timed out during browser startup')
   }
 
@@ -50,7 +52,7 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     })
   } catch (error) {
-    await browserServer.kill()
+    await terminateProcessGroups([browserPid], [browserServer.kill()])
     throw error
   }
 
@@ -67,7 +69,7 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
   })
 
   if (scanProcess.pid === undefined) {
-    return abortScan([], scanProcessClosed, new Error('Scan process did not start'), browserServer.kill())
+    return abortScan([browserPid], scanProcessClosed, new Error('Scan process did not start'), browserServer.kill())
   }
 
   // Resolve scan failure from any timeout, process error, or invalid/error IPC message.
@@ -102,7 +104,7 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
   clearTimeout(scanTimeoutTimer)
 
   const browserClosed = browserServer.kill()
-  const processGroupPids = [scanProcess.pid]
+  const processGroupPids = [scanProcess.pid, browserPid]
 
   if (scanError) return abortScan(processGroupPids, scanProcessClosed, scanError, browserClosed)
   if (exitCode !== 0 || exitSignal !== null || findings === undefined) {
@@ -123,7 +125,7 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
   }
 
   // The scan process must not leave descendants alive before the browser is stopped normally.
-  await browserClosed
+  await terminateProcessGroups([browserPid], [browserClosed])
   return findings
 }
 

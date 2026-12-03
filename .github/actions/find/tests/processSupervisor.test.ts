@@ -12,6 +12,7 @@ const options = {
   includeScreenshots: false,
   ignoreHttpsErrors: false,
 }
+const browserPid = 5678
 const missingProcess = () => Object.assign(new Error('no such process'), {code: 'ESRCH'})
 
 function createScanProcess() {
@@ -32,6 +33,7 @@ describe('runScanInChildProcess', () => {
     mocks.killBrowser.mockResolvedValue(undefined)
     mocks.launchServer.mockResolvedValue({
       wsEndpoint: () => 'ws://browser.test',
+      process: () => ({pid: browserPid}),
       kill: mocks.killBrowser,
     })
     kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
@@ -45,7 +47,7 @@ describe('runScanInChildProcess', () => {
     vi.restoreAllMocks()
   })
 
-  it('returns only complete results and stops the browser', async () => {
+  it('returns only complete results and stops the browser group', async () => {
     const scanProcess = createScanProcess()
     const running = runScanInChildProcess(options, 1)
     await Promise.resolve()
@@ -53,7 +55,7 @@ describe('runScanInChildProcess', () => {
     scanProcess.emit('close', 0, null)
 
     await expect(running).resolves.toEqual([{problemShort: 'issue'}])
-    expect(mocks.killBrowser).toHaveBeenCalledTimes(1)
+    expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
   })
 
   it.each([
@@ -75,7 +77,7 @@ describe('runScanInChildProcess', () => {
 
     await rejection
     expect(kill).toHaveBeenCalledWith(-scanProcess.pid!, 'SIGKILL')
-    expect(mocks.killBrowser).toHaveBeenCalledTimes(1)
+    expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
   })
 
   it.each([
