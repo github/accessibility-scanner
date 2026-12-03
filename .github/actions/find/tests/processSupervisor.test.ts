@@ -12,7 +12,6 @@ const options = {
   includeScreenshots: false,
   ignoreHttpsErrors: false,
 }
-const browserPid = 5678
 const missingProcess = () => Object.assign(new Error('no such process'), {code: 'ESRCH'})
 
 function createScanProcess() {
@@ -33,7 +32,6 @@ describe('runScanInChildProcess', () => {
     mocks.killBrowser.mockResolvedValue(undefined)
     mocks.launchServer.mockResolvedValue({
       wsEndpoint: () => 'ws://browser.test',
-      process: () => ({pid: browserPid}),
       kill: mocks.killBrowser,
     })
     kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
@@ -47,7 +45,7 @@ describe('runScanInChildProcess', () => {
     vi.restoreAllMocks()
   })
 
-  it('returns only complete results and stops the browser group', async () => {
+  it('returns only complete results and stops the browser', async () => {
     const scanProcess = createScanProcess()
     const running = runScanInChildProcess(options, 1)
     await Promise.resolve()
@@ -55,11 +53,11 @@ describe('runScanInChildProcess', () => {
     scanProcess.emit('close', 0, null)
 
     await expect(running).resolves.toEqual([{problemShort: 'issue'}])
-    expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
+    expect(mocks.killBrowser).toHaveBeenCalledTimes(1)
   })
 
   it.each([
-    ['deadline', 'URL deadline exceeded'],
+    ['timeout', 'Scan timed out'],
     ['abnormal exit', 'Scan process exited abnormally'],
   ])('terminates on %s', async (outcome, error) => {
     const scanProcess = createScanProcess()
@@ -67,7 +65,7 @@ describe('runScanInChildProcess', () => {
     await Promise.resolve()
     const rejection = expect(running).rejects.toThrow(error)
 
-    if (outcome === 'deadline') {
+    if (outcome === 'timeout') {
       await vi.advanceTimersByTimeAsync(1000)
       scanProcess.emit('close', null, 'SIGKILL')
     } else {
@@ -77,12 +75,12 @@ describe('runScanInChildProcess', () => {
 
     await rejection
     expect(kill).toHaveBeenCalledWith(-scanProcess.pid!, 'SIGKILL')
-    expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
+    expect(mocks.killBrowser).toHaveBeenCalledTimes(1)
   })
 
   it.each([
     [false, 'Scan process did not exit within 5000ms'],
-    [true, 'process group 4321 is still alive'],
+    [true, 'Process group 4321 is still alive'],
   ])('fails when cleanup cannot finish', async (closes, error) => {
     const scanProcess = createScanProcess()
     kill.mockImplementation(() => true)

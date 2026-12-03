@@ -16,11 +16,11 @@ it.skipIf(process.platform === 'win32')(
       throw new Error('Fixture returned invalid process IDs')
     }
     const [scanProcessPid, descendantPid] = message
-    const closed = once(scanProcess, 'close').then(() => undefined)
+    const scanProcessClosed = once(scanProcess, 'close').then(() => undefined)
 
-    await expect(abortScan([scanProcessPid, descendantPid], closed, new Error('stopped for test'))).rejects.toThrow(
-      'stopped for test',
-    )
+    await expect(
+      abortScan([scanProcessPid, descendantPid], scanProcessClosed, new Error('stopped for test')),
+    ).rejects.toThrow('stopped for test')
     for (const pid of [scanProcessPid, descendantPid]) {
       expect(processIsGone(pid)).toBe(true)
     }

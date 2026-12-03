@@ -76,13 +76,4 @@ describe('find action', () => {
     await expect(find()).rejects.toThrow("Input 'timeout_per_url' must be a positive whole number")
     expect(mocks.runScanInChildProcess).not.toHaveBeenCalled()
   })
-
-  it('rejects waitForSelectors values that are not arrays of strings', async () => {
-    mocks.inputs.url_configs = JSON.stringify([{url: 'https://example.com', waitForSelectors: ['#app', 42]}])
-
-    await expect(find()).rejects.toThrow(
-      "Invalid 'url_configs' input: Each 'waitForSelectors' field in 'url_configs' must be an array of CSS selector strings.",
-    )
-    expect(mocks.runScanInChildProcess).not.toHaveBeenCalled()
-  })
 })

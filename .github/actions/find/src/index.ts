@@ -12,6 +12,7 @@ import {
 
 export default async function () {
   core.info("Starting 'find' action")
+
   // Load action inputs before starting any scan process.
   const urlConfigs = loadUrlConfigs()
   const urls = loadUrls({urlConfigs})
@@ -46,6 +47,7 @@ export default async function () {
     } catch (error) {
       throw new Error(`Scan incomplete for ${url}: ${errorMessage(error)}`, {cause: error})
     }
+
     if (findingsForUrl.length === 0) {
       core.info(`No accessibility gaps were found on ${url}`)
       continue
@@ -64,17 +66,14 @@ export default async function () {
   core.info("Finished 'find' action")
 }
 
-if (process.env.ACCESSIBILITY_SCANNER_SCAN_CHILD === '1') {
+if (process.env.ACCESSIBILITY_SCANNER_SCAN_PROCESS === '1') {
   process.once('message', request => {
-    void processScanRequest(request)
+    void processScanRequest(request as ScanRequest)
   })
 }
 
-async function processScanRequest(request: unknown) {
+async function processScanRequest(request: ScanRequest) {
   try {
-    if (!isScanRequest(request)) {
-      throw new Error('Scan process received an invalid request')
-    }
     const findings = await findForUrl(
       request.urlConfig,
       new AuthContext(request.authContextInput),
@@ -84,6 +83,7 @@ async function processScanRequest(request: unknown) {
       request.ignoreHttpsErrors,
       request.browserEndpoint,
     )
+
     await sendScanResponse({type: 'result', findings})
   } catch (error) {
     process.exitCode = 1
@@ -98,23 +98,13 @@ async function sendScanResponse(response: ScanResponse) {
   if (!send || !process.connected) {
     throw new Error('Scan process IPC is unavailable')
   }
+
   await new Promise<void>((resolve, reject) => {
     send.call(process, response, error => {
       if (error) reject(error)
       else resolve()
     })
   })
-}
-
-function isScanRequest(request: unknown): request is ScanRequest {
-  if (typeof request !== 'object' || request === null) return false
-  if (!('urlConfig' in request) || typeof request.urlConfig !== 'object' || request.urlConfig === null) return false
-  return (
-    'url' in request.urlConfig &&
-    typeof request.urlConfig.url === 'string' &&
-    'browserEndpoint' in request &&
-    typeof request.browserEndpoint === 'string'
-  )
 }
 
 function errorMessage(error: unknown) {

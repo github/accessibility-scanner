@@ -27,12 +27,15 @@ export async function findForUrl(
   browserEndpoint?: string,
 ): Promise<Finding[]> {
   const {url, excludeSelectors, waitForSelectors} = urlConfig
+
+  // Scan processes use the supervisor's browser; direct callers own a new browser.
   const browser = browserEndpoint
     ? await playwright.chromium.connect(browserEndpoint)
     : await playwright.chromium.launch({
         headless: true,
         executablePath: process.env.CI ? '/usr/bin/google-chrome' : undefined,
       })
+
   const contextOptions = {
     ...(authContext?.toPlaywrightBrowserContextOptions() ?? {}),
     ...(reducedMotion ? {reducedMotion} : {}),

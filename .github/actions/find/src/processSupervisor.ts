@@ -3,10 +3,10 @@ import {fileURLToPath} from 'node:url'
 import playwright from 'playwright'
 import type {AuthContextInput, ColorSchemePreference, Finding, ReducedMotionPreference, UrlConfig} from './types.d.js'
 
-/** Maximum time allowed to terminate owned processes and verify their process groups are gone. */
-const CLEANUP_TIMEOUT_MS = 5000
-/** Delay between process-group existence checks during bounded cleanup verification. */
-const PROCESS_GROUP_CHECK_INTERVAL_MS = 25
+/** Maximum time allowed to stop owned processes and verify their process groups are gone. */
+const PROCESS_CLEANUP_TIMEOUT_MS = 5000
+/** Delay between process-group existence polls during bounded cleanup verification. */
+const PROCESS_GROUP_POLL_INTERVAL_MS = 25
 
 export type ScanOptions = {
   urlConfig: UrlConfig
@@ -22,57 +22,65 @@ export type ScanRequest = ScanOptions & {browserEndpoint: string}
 export type ScanResponse = {type: 'result'; findings: Finding[]} | {type: 'error'; error: string}
 
 /**
- * Runs one URL scan in a child process and returns only a fully completed result.
+ * Runs one URL scan in an isolated process and returns its findings after that process exits successfully.
  * @param timeout Maximum scan time in seconds.
  */
 export async function runScanInChildProcess(options: ScanOptions, timeout: number): Promise<Finding[]> {
-  const deadline = Date.now() + timeout * 1000
-  const server = await playwright.chromium.launchServer({
+  const scanCutoffMs = Date.now() + timeout * 1000
+
+  // The supervisor owns the browser server so one cutoff covers browser startup and scanning.
+  const browserServer = await playwright.chromium.launchServer({
     headless: true,
     executablePath: process.env.CI ? '/usr/bin/google-chrome' : undefined,
-    timeout: Math.max(1, deadline - Date.now()),
+    timeout: Math.max(1, scanCutoffMs - Date.now()),
   })
-  const browserPid = server.process().pid
-  if (browserPid === undefined) throw new Error('URL browser process did not start')
-  if (Date.now() >= deadline) {
-    await terminateProcessGroups([browserPid], [server.kill()])
-    throw new Error('URL deadline exceeded during browser startup')
+
+  if (Date.now() >= scanCutoffMs) {
+    await browserServer.kill()
+    throw new Error('Scan timed out during browser startup')
   }
 
+  // A detached scan process lets cleanup terminate the process and any descendants as one group.
   let scanProcess
   try {
     scanProcess = fork(fileURLToPath(new URL('./index.js', import.meta.url)), [], {
       detached: true,
       execArgv: [],
-      env: {...process.env, ACCESSIBILITY_SCANNER_SCAN_CHILD: '1'},
+      env: {...process.env, ACCESSIBILITY_SCANNER_SCAN_PROCESS: '1'},
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     })
   } catch (error) {
-    await terminateProcessGroups([browserPid], [server.kill()])
+    await browserServer.kill()
     throw error
   }
 
-  let result: Finding[] | undefined
+  let findings: Finding[] | undefined
   let exitCode: number | null | undefined
   let exitSignal: NodeJS.Signals | null | undefined
-  const closed = new Promise<void>(resolve => {
+
+  const scanProcessClosed = new Promise<void>(resolve => {
     scanProcess.once('close', (code, signal) => {
       exitCode = code
       exitSignal = signal
       resolve()
     })
   })
+
   if (scanProcess.pid === undefined) {
-    return abortScan([browserPid], closed, new Error('Scan process did not start'), server.kill())
+    return abortScan([], scanProcessClosed, new Error('Scan process did not start'), browserServer.kill())
   }
 
-  let fail: (error: Error) => void = () => {}
-  const failure = new Promise<Error>(resolve => (fail = resolve))
-  const timer = setTimeout(() => fail(new Error('URL deadline exceeded')), Math.max(0, deadline - Date.now()))
-  scanProcess.on('error', fail)
+  // Resolve scan failure from any timeout, process error, or invalid/error IPC message.
+  let reportScanFailure: (error: Error) => void = () => {}
+  const scanFailure = new Promise<Error>(resolve => (reportScanFailure = resolve))
+  const scanTimeoutTimer = setTimeout(
+    () => reportScanFailure(new Error('Scan timed out')),
+    Math.max(0, scanCutoffMs - Date.now()),
+  )
+  scanProcess.on('error', reportScanFailure)
   scanProcess.on('message', message => {
     if (typeof message !== 'object' || message === null || !('type' in message)) {
-      fail(new Error('Scan process sent an invalid IPC message'))
+      reportScanFailure(new Error('Scan process sent an invalid IPC message'))
       return
     }
 
@@ -81,52 +89,61 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
       'findings' in message &&
       Array.isArray(message.findings)
     ) {
-      result = message.findings
+      findings = message.findings
     } else if (
       message.type === 'error' &&
       'error' in message &&
       typeof message.error === 'string'
     ) {
-      fail(new Error(message.error))
+      reportScanFailure(new Error(message.error))
     } else {
-      fail(new Error('Scan process sent an invalid IPC message'))
+      reportScanFailure(new Error('Scan process sent an invalid IPC message'))
     }
   })
-  scanProcess.send({...options, browserEndpoint: server.wsEndpoint()}, error => {
-    if (error) fail(error)
+
+  scanProcess.send({...options, browserEndpoint: browserServer.wsEndpoint()}, error => {
+    if (error) reportScanFailure(error)
   })
 
-  const error = await Promise.race([closed.then(() => undefined), failure])
-  clearTimeout(timer)
-  const browserCleanup = server.kill()
-  const pids = [scanProcess.pid, browserPid]
+  // A clean close is accepted only after the exit state and complete findings response are checked.
+  const scanError = await Promise.race([scanProcessClosed.then(() => undefined), scanFailure])
+  clearTimeout(scanTimeoutTimer)
 
-  if (error) return abortScan(pids, closed, error, browserCleanup)
-  if (exitCode !== 0 || exitSignal !== null || result === undefined) {
+  const browserClosed = browserServer.kill()
+  const processGroupPids = [scanProcess.pid]
+
+  if (scanError) return abortScan(processGroupPids, scanProcessClosed, scanError, browserClosed)
+  if (exitCode !== 0 || exitSignal !== null || findings === undefined) {
     return abortScan(
-      pids,
-      closed,
+      processGroupPids,
+      scanProcessClosed,
       new Error(`Scan process exited abnormally (code ${exitCode}, signal ${exitSignal})`),
-      browserCleanup,
+      browserClosed,
     )
   }
   if (processGroupExists(scanProcess.pid)) {
-    return abortScan(pids, closed, new Error('Scan process left descendant processes alive'), browserCleanup)
+    return abortScan(
+      processGroupPids,
+      scanProcessClosed,
+      new Error('Scan process left descendant processes alive'),
+      browserClosed,
+    )
   }
 
-  await terminateProcessGroups([browserPid], [browserCleanup])
-  return result
+  // The scan process must not leave descendants alive before the browser is stopped normally.
+  await browserClosed
+  return findings
 }
 
 /** Force-terminates owned process groups and preserves the original failure after cleanup is verified. */
 export async function abortScan(
   processGroupPids: number[],
-  childClosed: Promise<void>,
+  scanProcessClosed: Promise<void>,
   originalError: Error,
-  processCleanup: Promise<void> = Promise.resolve(),
+  browserClosed: Promise<void> = Promise.resolve(),
 ): Promise<never> {
   try {
-    await terminateProcessGroups(processGroupPids, [childClosed, processCleanup])
+    await terminateProcessGroups(processGroupPids, [scanProcessClosed, browserClosed])
   } catch (cleanupError) {
     const message = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
     throw new Error(`${originalError.message}; cleanup could not be verified: ${message}`, {cause: cleanupError})
@@ -134,10 +151,12 @@ export async function abortScan(
   throw originalError
 }
 
-async function terminateProcessGroups(processGroupPids: number[], closers: Promise<unknown>[]) {
-  const deadline = Date.now() + CLEANUP_TIMEOUT_MS
-  const pids = [...new Set(processGroupPids)]
-  for (const pid of pids) {
+async function terminateProcessGroups(processGroupPids: number[], shutdownPromises: Promise<unknown>[]) {
+  // Give shutdown and process-group disappearance checks one shared cleanup budget.
+  const cleanupCutoffMs = Date.now() + PROCESS_CLEANUP_TIMEOUT_MS
+  const uniqueProcessGroupPids = [...new Set(processGroupPids)]
+
+  for (const pid of uniqueProcessGroupPids) {
     try {
       process.kill(-pid, 'SIGKILL')
     } catch (error) {
@@ -145,21 +164,23 @@ async function terminateProcessGroups(processGroupPids: number[], closers: Promi
     }
   }
 
-  let timer: NodeJS.Timeout | undefined
-  const closed = await Promise.race([
-    Promise.all(closers).then(() => true),
+  // Wait for expected process shutdowns, but retain the cutoff for final OS-level verification.
+  let shutdownTimer: NodeJS.Timeout | undefined
+  const shutdownFinished = await Promise.race([
+    Promise.all(shutdownPromises).then(() => true),
     new Promise<false>(resolve => {
-      timer = setTimeout(() => resolve(false), CLEANUP_TIMEOUT_MS)
+      shutdownTimer = setTimeout(() => resolve(false), PROCESS_CLEANUP_TIMEOUT_MS)
     }),
   ])
-  if (timer) clearTimeout(timer)
-  if (!closed) throw new Error(`Scan process did not exit within ${CLEANUP_TIMEOUT_MS}ms`)
+  if (shutdownTimer) clearTimeout(shutdownTimer)
 
-  for (const pid of pids) {
+  if (!shutdownFinished) throw new Error(`Scan process did not exit within ${PROCESS_CLEANUP_TIMEOUT_MS}ms`)
+
+  for (const pid of uniqueProcessGroupPids) {
     while (processGroupExists(pid)) {
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) throw new Error(`URL process group ${pid} is still alive after SIGKILL`)
-      await new Promise(resolve => setTimeout(resolve, Math.min(PROCESS_GROUP_CHECK_INTERVAL_MS, remaining)))
+      const remainingMs = cleanupCutoffMs - Date.now()
+      if (remainingMs <= 0) throw new Error(`Process group ${pid} is still alive after SIGKILL`)
+      await new Promise(resolve => setTimeout(resolve, Math.min(PROCESS_GROUP_POLL_INTERVAL_MS, remainingMs)))
     }
   }
 }
