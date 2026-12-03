@@ -84,17 +84,9 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
       return
     }
 
-    if (
-      message.type === 'result' &&
-      'findings' in message &&
-      Array.isArray(message.findings)
-    ) {
+    if (message.type === 'result' && 'findings' in message && Array.isArray(message.findings)) {
       findings = message.findings
-    } else if (
-      message.type === 'error' &&
-      'error' in message &&
-      typeof message.error === 'string'
-    ) {
+    } else if (message.type === 'error' && 'error' in message && typeof message.error === 'string') {
       reportScanFailure(new Error(message.error))
     } else {
       reportScanFailure(new Error('Scan process sent an invalid IPC message'))

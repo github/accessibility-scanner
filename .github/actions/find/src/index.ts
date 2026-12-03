@@ -4,11 +4,7 @@ import path from 'node:path'
 import * as core from '@actions/core'
 import {AuthContext} from './AuthContext.js'
 import {findForUrl} from './findForUrl.js'
-import {
-  runScanInChildProcess,
-  type ScanRequest,
-  type ScanResponse,
-} from './processSupervisor.js'
+import {runScanInChildProcess, type ScanRequest, type ScanResponse} from './processSupervisor.js'
 
 export default async function () {
   core.info("Starting 'find' action")
