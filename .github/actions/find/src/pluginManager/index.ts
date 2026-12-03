@@ -30,13 +30,14 @@ export async function loadPlugins() {
       await loadCustomPlugins()
       await loadNpmPlugins()
     }
-  } catch {
+  } catch (error) {
     plugins.length = 0
     core.error(abortError)
+    throw error
   } finally {
     pluginsLoaded = true
-    return plugins
   }
+  return plugins
 }
 
 export const abortError = `
@@ -180,7 +181,7 @@ export async function loadPluginsFromPath({
   } catch (e) {
     // - log errors here for granular info
     core.error('error: ')
-    core.error(e as Error)
+    core.error(e instanceof Error ? e : String(e))
     // - throw error to handle aborting the plugin scans
     throw e
   }

@@ -24,12 +24,15 @@ export async function findForUrl(
   reducedMotion?: ReducedMotionPreference,
   colorScheme?: ColorSchemePreference,
   ignoreHttpsErrors: boolean = false,
+  browserEndpoint?: string,
 ): Promise<Finding[]> {
   const {url, excludeSelectors, waitForSelectors} = urlConfig
-  const browser = await playwright.chromium.launch({
-    headless: true,
-    executablePath: process.env.CI ? '/usr/bin/google-chrome' : undefined,
-  })
+  const browser = browserEndpoint
+    ? await playwright.chromium.connect(browserEndpoint)
+    : await playwright.chromium.launch({
+        headless: true,
+        executablePath: process.env.CI ? '/usr/bin/google-chrome' : undefined,
+      })
   const contextOptions = {
     ...(authContext?.toPlaywrightBrowserContextOptions() ?? {}),
     ...(reducedMotion ? {reducedMotion} : {}),
@@ -47,6 +50,7 @@ export async function findForUrl(
       ),
     )
 
+    // Keep collected findings in memory until the complete browser lifecycle succeeds.
     const findings: Finding[] = []
     const addFinding = async (findingData: FindingInput) => {
       let screenshotId
@@ -56,37 +60,36 @@ export async function findForUrl(
       findings.push({...findingData, screenshotId, originalUrl: url})
     }
 
-    try {
-      const scansContext = getScansContext()
+    const scansContext = getScansContext()
 
-      if (scansContext.shouldRunPlugins) {
-        const plugins = await loadPlugins()
-        for (const plugin of plugins) {
-          if (scansContext.scansToPerform.includes(plugin.name)) {
-            core.info(`Running plugin: ${plugin.name}`)
-            await invokePlugin({
-              plugin,
-              page,
-              addFinding,
-            })
-          } else {
-            core.info(`Skipping plugin ${plugin.name} because it is not included in the 'scans' input`)
-          }
+    // Run configured plugins before the built-in scanners share the same page.
+    if (scansContext.shouldRunPlugins) {
+      const plugins = await loadPlugins()
+      for (const plugin of plugins) {
+        if (scansContext.scansToPerform.includes(plugin.name)) {
+          core.info(`Running plugin: ${plugin.name}`)
+          await invokePlugin({
+            plugin,
+            page,
+            addFinding,
+          })
+        } else {
+          core.info(`Skipping plugin ${plugin.name} because it is not included in the 'scans' input`)
         }
       }
-
-      if (scansContext.shouldPerformAxeScan) {
-        await runAxeScan({page, addFinding, excludeSelectors})
-      }
-
-      if (scansContext.shouldPerformAccesslintScan) {
-        await runAccesslintScan({page, addFinding})
-      }
-    } catch (e) {
-      core.error(`Error during accessibility scan: ${e}`)
     }
+
+    if (scansContext.shouldPerformAxeScan) {
+      await runAxeScan({page, addFinding, excludeSelectors})
+    }
+
+    if (scansContext.shouldPerformAccesslintScan) {
+      await runAccesslintScan({page, addFinding})
+    }
+
     return findings
   } finally {
+    // Close the context first, then ensure the browser is closed even if context cleanup fails.
     try {
       await context?.close()
     } finally {

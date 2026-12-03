@@ -67,6 +67,10 @@ inputs:
     description: 'Whether to ignore HTTPS errors when scanning URLs with self-signed certificates'
     required: false
     default: 'false'
+  timeout_per_url:
+    description: 'Maximum time in seconds for one URL; defaults to 300'
+    required: false
+    default: '300'
   scans:
     description: "Stringified JSON array of scans to perform. Core engines and local plugins use string names. Allowlisted NPM plugins use an object with 'name', 'package', and optional 'version'. If not provided, only Axe will be performed"
     required: false
@@ -139,6 +143,7 @@ runs:
         reduced_motion: ${{ inputs.reduced_motion }}
         color_scheme: ${{ inputs.color_scheme }}
         ignore_https_errors: ${{ inputs.ignore_https_errors }}
+        timeout_per_url: ${{ inputs.timeout_per_url }}
         scans: ${{ inputs.scans }}
     - name: File
       id: file
