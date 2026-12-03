@@ -7,6 +7,7 @@ import axe from 'axe-core'
 import * as pluginManager from '../src/pluginManager/index.js'
 import type {Plugin} from '../src/pluginManager/types.js'
 import {clearCache} from '../src/scansContextProvider.js'
+import reflowScan from '../../../scanner-plugins/reflow-scan/index.js'
 
 const playwrightMocks = vi.hoisted(() => {
   const pageGoto = vi.fn()
@@ -15,30 +16,42 @@ const playwrightMocks = vi.hoisted(() => {
     waitFor: locatorWaitFor,
   }))
   const pageUrl = vi.fn()
+  const pageViewportSize = vi.fn()
+  const pageSetViewportSize = vi.fn()
+  const pageEvaluate = vi.fn()
   const contextClose = vi.fn()
   const browserClose = vi.fn()
   const contextNewPage = vi.fn(() => ({
     goto: pageGoto,
     locator: pageLocator,
     url: pageUrl,
+    viewportSize: pageViewportSize,
+    setViewportSize: pageSetViewportSize,
+    evaluate: pageEvaluate,
   }))
   const browserNewContext = vi.fn(() => ({
     newPage: contextNewPage,
     close: contextClose,
   }))
-  const browserLaunch = vi.fn(() => ({
+  const browser = {
     newContext: browserNewContext,
     close: browserClose,
-  }))
+  }
+  const browserLaunch = vi.fn(() => browser)
+  const browserConnect = vi.fn(() => browser)
 
   return {
     browserLaunch,
+    browserConnect,
     browserNewContext,
     contextNewPage,
     pageGoto,
     pageLocator,
     locatorWaitFor,
     pageUrl,
+    pageViewportSize,
+    pageSetViewportSize,
+    pageEvaluate,
     contextClose,
     browserClose,
   }
@@ -54,6 +67,7 @@ vi.mock('playwright', () => ({
   default: {
     chromium: {
       launch: playwrightMocks.browserLaunch,
+      connect: playwrightMocks.browserConnect,
     },
   },
 }))
@@ -99,6 +113,16 @@ describe('findForUrl', () => {
   }
 
   describe('page load handling', () => {
+    it('connects to a parent-owned browser server when an endpoint is provided', async () => {
+      actionInput = ''
+      clearAll()
+
+      await findForUrl({url: 'test.com'}, undefined, false, undefined, undefined, false, 'ws://browser.test')
+
+      expect(playwrightMocks.browserConnect).toHaveBeenCalledWith('ws://browser.test')
+      expect(playwrightMocks.browserLaunch).not.toHaveBeenCalled()
+    })
+
     it('uses the default navigation readiness when no selectors are configured', async () => {
       actionInput = ''
       clearAll()
@@ -174,15 +198,19 @@ describe('findForUrl', () => {
       expect(playwrightMocks.browserClose).toHaveBeenCalledTimes(1)
     })
 
-    it('preserves scan error handling and closes the context and browser', async () => {
+    it('restores the reflow viewport before propagating the scan error', async () => {
       const error = new Error('Scan failed')
-      actionInput = ''
+      const originalViewport = {width: 1280, height: 720}
+      actionInput = JSON.stringify(['reflow-scan'])
+      loadedPlugins = [{name: 'reflow-scan', default: reflowScan}]
       clearAll()
-      vi.mocked(AxeBuilder.prototype.analyze).mockRejectedValueOnce(error)
+      playwrightMocks.pageViewportSize.mockReturnValue(originalViewport)
+      playwrightMocks.pageEvaluate.mockRejectedValueOnce(error)
 
-      await expect(findForUrl({url: 'test.com'})).resolves.toEqual([])
+      await expect(findForUrl({url: 'test.com'})).rejects.toBe(error)
 
-      expect(core.error).toHaveBeenCalledWith(`Error during accessibility scan: ${error}`)
+      expect(playwrightMocks.pageSetViewportSize).toHaveBeenNthCalledWith(1, {width: 320, height: 256})
+      expect(playwrightMocks.pageSetViewportSize).toHaveBeenNthCalledWith(2, originalViewport)
       expect(playwrightMocks.contextClose).toHaveBeenCalledTimes(1)
       expect(playwrightMocks.browserClose).toHaveBeenCalledTimes(1)
     })
@@ -289,7 +317,7 @@ describe('findForUrl', () => {
     })
 
     it('runs plugins when a scans entry is an object-form NPM plugin', async () => {
-      loadedPlugins = []
+      loadedPlugins = [{name: 'alt-text-scan', default: vi.fn()}]
       actionInput = JSON.stringify([
         'axe',
         {

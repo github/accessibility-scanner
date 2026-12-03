@@ -9,7 +9,6 @@ import * as core from '@actions/core'
 const SCREENSHOT_DIR = path.join(process.env.GITHUB_WORKSPACE || process.cwd(), '.screenshots')
 
 export const generateScreenshots = async function (page: Page) {
-  let screenshotId: string | undefined
   // Ensure screenshot directory exists
   if (!fs.existsSync(SCREENSHOT_DIR)) {
     fs.mkdirSync(SCREENSHOT_DIR, {recursive: true})
@@ -18,22 +17,17 @@ export const generateScreenshots = async function (page: Page) {
     core.info(`Using existing screenshot directory ${SCREENSHOT_DIR}`)
   }
 
-  try {
-    const screenshotBuffer = await page.screenshot({
-      fullPage: true,
-      type: 'png',
-    })
+  const screenshotBuffer = await page.screenshot({
+    fullPage: true,
+    type: 'png',
+  })
 
-    screenshotId = crypto.randomUUID()
-    const filename = `${screenshotId}.png`
-    const filepath = path.join(SCREENSHOT_DIR, filename)
+  const screenshotId = crypto.randomUUID()
+  const filename = `${screenshotId}.png`
+  const filepath = path.join(SCREENSHOT_DIR, filename)
 
-    fs.writeFileSync(filepath, screenshotBuffer)
-    core.info(`Screenshot saved: ${filename}`)
-  } catch (error) {
-    core.error(`Failed to capture/save screenshot: ${error}`)
-    screenshotId = undefined
-  }
+  fs.writeFileSync(filepath, screenshotBuffer)
+  core.info(`Screenshot saved: ${filename}`)
 
   return screenshotId
 }
