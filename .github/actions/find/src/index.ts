@@ -4,33 +4,46 @@ import path from 'node:path'
 import * as core from '@actions/core'
 import {AuthContext} from './AuthContext.js'
 import {findForUrl} from './findForUrl.js'
+import {runScanInChildProcess, type ScanRequest, type ScanResponse} from './processSupervisor.js'
 
 export default async function () {
   core.info("Starting 'find' action")
+
+  // Load action inputs before starting any scan process.
   const urlConfigs = loadUrlConfigs()
   const urls = loadUrls({urlConfigs})
   const reducedMotion = loadReducedMotion()
   const colorScheme = loadColorScheme()
   const ignoreHttpsErrors = loadIgnoreHttpsErrors()
+  const timeoutPerUrl = loadTimeoutPerUrl()
 
   const actualUrls = urlConfigs || urls || []
 
   const authContextInput: AuthContextInput = JSON.parse(core.getInput('auth_context', {required: false}) || '{}')
-  const authContext = new AuthContext(authContextInput)
   const includeScreenshots = core.getInput('include_screenshots', {required: false}) !== 'false'
 
+  // Scan URLs one at a time so only one scan process and browser process group exists.
   const findings = []
   for (const urlConfig of actualUrls) {
     const {url} = urlConfig
     core.info(`Preparing to scan ${url}`)
-    const findingsForUrl = await findForUrl(
-      urlConfig,
-      authContext,
-      includeScreenshots,
-      reducedMotion,
-      colorScheme,
-      ignoreHttpsErrors,
-    )
+    let findingsForUrl
+    try {
+      findingsForUrl = await runScanInChildProcess(
+        {
+          urlConfig,
+          authContextInput,
+          includeScreenshots,
+          reducedMotion,
+          colorScheme,
+          ignoreHttpsErrors,
+        },
+        timeoutPerUrl,
+      )
+    } catch (error) {
+      throw new Error(`Scan incomplete for ${url}: ${errorMessage(error)}`, {cause: error})
+    }
+
     if (findingsForUrl.length === 0) {
       core.info(`No accessibility gaps were found on ${url}`)
       continue
@@ -39,6 +52,7 @@ export default async function () {
     core.info(`Found ${findingsForUrl.length} findings for ${url}`)
   }
 
+  // Publish output only after the complete URL set has succeeded.
   const findingsPath = path.join(process.env.RUNNER_TEMP || '/tmp', `findings-${crypto.randomUUID()}.json`)
   fs.writeFileSync(findingsPath, JSON.stringify(findings))
   core.setOutput('findings_file', findingsPath)
@@ -46,6 +60,51 @@ export default async function () {
   core.debug(`Output: 'findings_file: ${findingsPath}'`)
   core.info(`Found ${findings.length} findings in total`)
   core.info("Finished 'find' action")
+}
+
+if (process.env.ACCESSIBILITY_SCANNER_SCAN_PROCESS === '1') {
+  process.once('message', request => {
+    void processScanRequest(request as ScanRequest)
+  })
+}
+
+async function processScanRequest(request: ScanRequest) {
+  try {
+    const findings = await findForUrl(
+      request.urlConfig,
+      new AuthContext(request.authContextInput),
+      request.includeScreenshots,
+      request.reducedMotion,
+      request.colorScheme,
+      request.ignoreHttpsErrors,
+      request.browserEndpoint,
+    )
+
+    await sendScanResponse({type: 'result', findings})
+  } catch (error) {
+    process.exitCode = 1
+    await sendScanResponse({type: 'error', error: errorMessage(error)})
+  } finally {
+    process.disconnect?.()
+  }
+}
+
+async function sendScanResponse(response: ScanResponse) {
+  const send = process.send
+  if (!send || !process.connected) {
+    throw new Error('Scan process IPC is unavailable')
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    send.call(process, response, error => {
+      if (error) reject(error)
+      else resolve()
+    })
+  })
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function loadUrlConfigs() {
@@ -119,4 +178,13 @@ function loadColorScheme() {
 
 function loadIgnoreHttpsErrors() {
   return core.getInput('ignore_https_errors', {required: false}).toLowerCase() === 'true'
+}
+
+function loadTimeoutPerUrl() {
+  const input = core.getInput('timeout_per_url', {required: false}) || '300'
+  const seconds = Number(input)
+  if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 2_147_483) {
+    throw new Error("Input 'timeout_per_url' must be a positive whole number less than 2,147,484.")
+  }
+  return seconds
 }
