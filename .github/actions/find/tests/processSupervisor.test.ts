@@ -58,6 +58,19 @@ describe('runScanInChildProcess', () => {
     expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
   })
 
+  it('cleans up the browser when the scan fails to spawn asynchronously', async () => {
+    const scanProcess = new EventEmitter()
+    mocks.fork.mockReturnValue(scanProcess)
+    const running = runScanInChildProcess(options, 1)
+    await Promise.resolve()
+    expect(mocks.killBrowser).toHaveBeenCalledOnce()
+    scanProcess.emit('error', new Error('spawn EAGAIN'))
+    scanProcess.emit('close', -1, null)
+
+    await expect(running).rejects.toThrow('Scan process did not start')
+    expect(kill).toHaveBeenCalledWith(-browserPid, 'SIGKILL')
+  })
+
   it.each([
     ['timeout', 'Scan timed out'],
     ['abnormal exit', 'Scan process exited abnormally'],

@@ -68,18 +68,19 @@ export async function runScanInChildProcess(options: ScanOptions, timeout: numbe
     })
   })
 
+  // Resolve scan failure from any timeout, process error, or invalid/error IPC message.
+  let reportScanFailure: (error: Error) => void = () => {}
+  const scanFailure = new Promise<Error>(resolve => (reportScanFailure = resolve))
+  scanProcess.on('error', reportScanFailure)
+
   if (scanProcess.pid === undefined) {
     return abortScan([browserPid], scanProcessClosed, new Error('Scan process did not start'), browserServer.kill())
   }
 
-  // Resolve scan failure from any timeout, process error, or invalid/error IPC message.
-  let reportScanFailure: (error: Error) => void = () => {}
-  const scanFailure = new Promise<Error>(resolve => (reportScanFailure = resolve))
   const scanTimeoutTimer = setTimeout(
     () => reportScanFailure(new Error('Scan timed out')),
     Math.max(0, scanCutoffMs - Date.now()),
   )
-  scanProcess.on('error', reportScanFailure)
   scanProcess.on('message', message => {
     if (typeof message !== 'object' || message === null || !('type' in message)) {
       reportScanFailure(new Error('Scan process sent an invalid IPC message'))
