@@ -65,15 +65,11 @@ export default async function () {
     const authContextOutput: AuthContextOutput = {
       username,
       password,
-      cookies: cookies.map(cookie => {
-        if (cookie.value.length > 0) core.setSecret(cookie.value)
-        return cookie
-      }),
+      cookies,
       localStorage: origins.reduce(
         (acc, {origin, localStorage}) => {
           acc[origin] = localStorage.reduce(
             (acc, {name, value}) => {
-              if (value.length > 0) core.setSecret(value)
               acc[name] = value
               return acc
             },
