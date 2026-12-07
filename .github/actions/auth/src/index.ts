@@ -80,7 +80,9 @@ export default async function () {
         {} as Record<string, Record<string, string>>,
       ),
     }
-    core.setOutput('auth_context', JSON.stringify(authContextOutput))
+    const serializedAuthContext = JSON.stringify(authContextOutput)
+    core.setSecret(serializedAuthContext)
+    core.setOutput('auth_context', serializedAuthContext)
     core.debug("Output: 'auth_context'")
   } catch (error) {
     if (page) {
