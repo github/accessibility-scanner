@@ -66,8 +66,8 @@ describe('pluginManager', () => {
       it('Aborts loading all plugins', async () => {
         pluginManager.clearCache()
         const logSpy = vi.spyOn(core, 'error').mockImplementation(() => {})
-        const plugins = await pluginManager.loadPlugins()
-        expect(plugins.length).toBe(0)
+        await expect(pluginManager.loadPlugins()).rejects.toThrow('test error')
+        expect(pluginManager.getPlugins()).toHaveLength(0)
         expect(logSpy).toHaveBeenCalledWith(pluginManager.abortError)
       })
     })

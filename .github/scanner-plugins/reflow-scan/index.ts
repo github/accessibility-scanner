@@ -21,6 +21,7 @@ export default async function reflowScan({page, addFinding} = {}) {
     }
   } catch (e) {
     console.error('Error checking horizontal scroll:', e)
+    throw e
   } finally {
     // Restore original viewport so subsequent scans (e.g. Axe) aren't affected
     if (originalViewport) {

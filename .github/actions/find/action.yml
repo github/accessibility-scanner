@@ -29,6 +29,10 @@ inputs:
     description: 'Whether to ignore HTTPS errors when scanning URLs with self-signed certificates'
     required: false
     default: 'false'
+  timeout_per_url:
+    description: 'Maximum time in seconds for one URL; defaults to 300'
+    required: false
+    default: '300'
 
 outputs:
   findings_file:

@@ -30,13 +30,14 @@ export async function loadPlugins() {
       await loadCustomPlugins()
       await loadNpmPlugins()
     }
-  } catch {
+  } catch (error) {
     plugins.length = 0
     core.error(abortError)
+    throw error
   } finally {
     pluginsLoaded = true
-    return plugins
   }
+  return plugins
 }
 
 export const abortError = `

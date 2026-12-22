@@ -43,6 +43,11 @@ configuration option.
 
 **Optional** Bool - whether to capture screenshots of scanned pages and include links to them in the issue
 
+#### `timeout_per_url`
+
+**Optional** Maximum time, in seconds, for one URL. Default: `300`. A timeout or failure stops the action without
+filing issues or updating cached results.
+
 #### `scans`
 
 **Optional** Stringified JSON array of scans to perform. Core engines and local plugins use string names.
@@ -56,6 +61,7 @@ will be performed. See [the plugin docs](../../../PLUGINS.md#loading-plugins-fro
 Absolute path to a JSON file containing the list of potential accessibility gaps. The action writes this file to a temporary directory and returns the absolute path. For example: `$RUNNER_TEMP/findings-<uuid>.json`.
 
 The file will contain a JSON array of finding objects. For example:
+
 ```json
 []
 ```
